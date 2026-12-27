@@ -76,6 +76,24 @@ pub fn drop_index(centres: &[f32], from: usize, x: f32) -> usize {
     i
 }
 
+/// Move just the visible items. A narrow screen can omit widgets, and the
+/// tray disappears when none of its pinned apps are running.
+pub fn drag_order<T: Copy + Eq>(order: &[T], held: T, x: f32, centre: impl Fn(T) -> Option<f32>) -> Option<Vec<T>> {
+    let (slots, centres): (Vec<_>, Vec<_>) = order.iter().enumerate().filter_map(|(i, &item)| Some((i, centre(item)?))).unzip();
+    let from = slots.iter().position(|&slot| order[slot] == held)?;
+    let to = drop_index(&centres, from, x);
+    if from == to {
+        return None;
+    }
+    let mut result = order.to_vec();
+    let mut visible: Vec<_> = slots.iter().map(|&i| order[i]).collect();
+    move_item(&mut visible, from, to);
+    for (slot, item) in slots.into_iter().zip(visible) {
+        result[slot] = item;
+    }
+    Some(result)
+}
+
 pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     if from != to && from < v.len() && to < v.len() {
         let x = v.remove(from);
@@ -115,6 +133,24 @@ pub fn input_bounds(boxes: &[(i32, i32, i32, i32, i32)], w: i32, h: i32) -> (i32
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dragging_the_pill_keeps_hidden_widgets_in_their_slots() {
+        use crate::config::Island::*;
+        let order = [Cpu, Status, Tray, Pill, Apps, Disk];
+        let centre = |i| match i {
+            Status => Some(100.0),
+            Pill => Some(200.0),
+            Apps => Some(350.0),
+            _ => None,
+        };
+        assert_eq!(drag_order(&order, Pill, 90.0, centre), Some(vec![Cpu, Pill, Tray, Status, Apps, Disk]));
+        assert_eq!(drag_order(&order, Pill, 360.0, centre), Some(vec![Cpu, Status, Tray, Apps, Pill, Disk]));
+        assert_eq!(drag_order(&order, Status, 400.0, centre), Some(vec![Cpu, Pill, Tray, Apps, Status, Disk]));
+        assert_eq!(drag_order(&order, Status, 105.0, centre), None);
+        assert_eq!(drag_order(&order, Apps, 380.0, centre), None);
+        assert_eq!(drag_order(&order, Tray, 120.0, centre), None);
+    }
+
     #[test]
     fn a_dropped_window_stays_on_its_screen() {
         let work = rect(-1920.0, 360.0, 1920.0, 1040.0);
