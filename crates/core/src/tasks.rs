@@ -1,5 +1,29 @@
 //! Which app buttons the bar shows, and matching windows to apps.
 
+/// Foreground history is separate from stacking order. A topmost window can stay
+/// above the two windows the user is alternating between.
+#[derive(Default)]
+pub struct RecentWindows(Vec<(isize, u32)>);
+
+impl RecentWindows {
+    pub fn activate(&mut self, window: (isize, u32)) {
+        if self.0.first() != Some(&window) {
+            self.0.retain(|w| w.0 != window.0);
+            self.0.insert(0, window);
+        }
+    }
+
+    pub fn retain(&mut self, live: impl Fn(isize, u32) -> bool) {
+        self.0.retain(|&(h, pid)| live(h, pid));
+    }
+
+    /// Unseen windows keep their relative stacking order.
+    pub fn order(&self, mut windows: Vec<isize>) -> Vec<isize> {
+        windows.sort_by_cached_key(|h| self.0.iter().position(|w| w.0 == *h).unwrap_or(usize::MAX));
+        windows
+    }
+}
+
 /// The app that is also the desktop.
 pub const EXPLORER: &str = "Microsoft.Windows.Explorer";
 
@@ -165,6 +189,22 @@ pub fn own_shortcut<'a>(aumid: &str, shortcuts: &'a [Shortcut], apps: &[(&str, &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_back_and_forth_keeps_both_windows_first() {
+        let mut recent = RecentWindows::default();
+        for h in [1, 2, 1, 2, 2] {
+            recent.activate((h, 10));
+        }
+        assert_eq!(recent.order(vec![4, 3, 1, 2]), [2, 1, 4, 3]);
+        recent.activate((1, 10));
+        assert_eq!(recent.order(vec![4, 3, 2, 1]), [1, 2, 4, 3]);
+        assert_eq!(recent.order(vec![2, 1]), [1, 2]);
+        // One window closed and another process reused the other handle.
+        recent.retain(|h, pid| [(1, 42), (4, 11)].contains(&(h, pid)));
+        assert_eq!(recent.order(vec![4, 1]), [4, 1]);
+    }
+
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
     }

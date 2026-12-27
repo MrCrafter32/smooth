@@ -1078,7 +1078,7 @@ impl App {
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
-                    self.switch_all = self.st.wins.iter().map(|w| w.hwnd).collect();
+                    self.switch_all = self.recent_windows.order(self.st.wins.iter().map(|w| w.hwnd).collect());
                     self.st.switch = self.switch_all.clone();
                     self.st.selected = 0;
                     self.st.drafts.remove(&Field::Filter);
@@ -1229,6 +1229,44 @@ impl App {
 
     // Dragging from other programs.
 
+    fn drag_app_at(&self, n: usize, hit: Option<(Slot, Option<Place>)>) -> Option<&str> {
+        let screen = &self.screens[n];
+        let (slot @ Slot::Bar(Island::Apps), Some(place)) = hit? else { return None };
+        let (spot, _) = screen.spot(slot, place)?;
+        if let Act::App(id) = &spot.act {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn watch_drag(&mut self, target: Option<(isize, String)>) {
+        self.drag_target = target;
+        self.cancel(Tick::DragOverApp);
+        if self.drag_target.is_some() {
+            self.after(Tick::DragOverApp, 500);
+        }
+    }
+
+    pub fn raise_drag_target(&mut self) {
+        let Some((h, id)) = self.drag_target.clone() else { return };
+        let Some(n) = self.index(h) else { return };
+        let (sx, sy) = self.pointer();
+        let (x, y) = self.screens[n].desktop_point(sx, sy);
+        if self.run.hands_off || self.drag_app_at(n, self.screens[n].hit(&self.st, x, y)) != Some(id.as_str()) {
+            return;
+        }
+        // Refresh before choosing: a window may have closed during the delay.
+        self.windows();
+        let windows = self.st.windows_on(&id, self.screens[n].m.id);
+        let order = self.recent_windows.order(windows.iter().map(|w| w.hwnd).collect());
+        if let Some(&target) = order.first() {
+            if target != self.st.active {
+                wins::activate(target);
+            }
+        }
+    }
+
     pub fn dragged(&mut self, h: isize, at: Option<(i32, i32)>) {
         let Some(n) = self.index(h) else { return };
         match at {
@@ -1236,7 +1274,12 @@ impl App {
                 self.last = (sx, sy);
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
-                let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
+                let hit = self.screens[n].hit(&self.st, x, y);
+                let target = self.drag_app_at(n, hit);
+                if drag_changed(&self.drag_target, h, target) {
+                    self.watch_drag(target.map(|id| (h, id.to_owned())));
+                }
+                let on_pill = matches!(hit, Some((Slot::Bar(Island::Pill), _)));
                 if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
@@ -1245,11 +1288,15 @@ impl App {
                 }
                 self.cancel(Tick::Unhover);
             }
-            None => self.after(Tick::Unhover, 350),
+            None => {
+                self.watch_drag(None);
+                self.after(Tick::Unhover, 350);
+            }
         }
     }
     pub fn dropped(&mut self, _h: isize, files: Vec<String>, text: Option<String>) {
         use smooth_core::stash::StashKind;
+        self.watch_drag(None);
         if !files.is_empty() {
             self.keep(StashKind::Files(files));
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
@@ -1289,6 +1336,11 @@ impl App {
     }
 }
 
+/// Repeated DragOver events on one icon must neither postpone nor repeat activation.
+fn drag_changed(previous: &Option<(isize, String)>, input: isize, app: Option<&str>) -> bool {
+    previous.as_ref().map(|(h, id)| (*h, id.as_str())) != app.map(|id| (input, id))
+}
+
 fn first_tray<'a>(mut spots: impl Iterator<Item = (Place, &'a Act)>) -> Option<Place> {
     spots.find_map(|(p, a)| matches!(a, Act::Tray(_)).then_some(p))
 }
@@ -1325,6 +1377,17 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drag_hover_restarts_only_when_the_destination_changes() {
+        let target = Some((1, "Browser".to_string()));
+        assert!(drag_changed(&None, 1, Some("Browser")));
+        assert!(!drag_changed(&target, 1, Some("Browser")));
+        assert!(drag_changed(&target, 1, Some("Editor")));
+        assert!(drag_changed(&target, 2, Some("Browser")));
+        assert!(drag_changed(&target, 1, None));
+        assert!(!drag_changed(&None, 1, None));
+    }
 
     #[test]
     fn win_b_skips_controls_and_hidden_icons() {
